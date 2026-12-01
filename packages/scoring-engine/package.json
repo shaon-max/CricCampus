@@ -1,0 +1,18 @@
+{
+  "name": "@criccampus/scoring-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Event-sourced, framework-free cricket scoring engine for CricCampus",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4"
+  }
+}

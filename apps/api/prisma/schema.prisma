@@ -1,0 +1,1385 @@
+// =============================================================================
+// CricCampus — PostgreSQL schema (Prisma)
+// Covers the Master Prompt + National Expansion Prompt.
+//
+// Design rules
+//  1. BallEvent is the source of truth for every match. MatchInnings,
+//     BattingInnings, BowlingInnings, FieldingInnings, Partnership and
+//     FallOfWicket are PROJECTIONS rebuilt from BallEvent by the scoring
+//     engine inside the same DB transaction. They can always be regenerated.
+//  2. Historical accuracy: match-time names (team name, player display name,
+//     institution) are SNAPSHOTTED on MatchSquad / Match so later profile edits
+//     never rewrite old scorecards.
+//  3. Only matches with verificationStatus = FINALIZED feed career stats,
+//     ratings and national rankings.
+//  4. Tenant isolation: every tenant-owned row carries institutionId and the
+//     API scopes queries by the caller's role assignments (UserRole).
+//  5. Player identity (cricketId) is permanent and independent of institution;
+//     institution/department/hall membership lives in PlayerAffiliation history.
+// =============================================================================
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ----------------------------------------------------------------- enums
+
+enum RoleName {
+  SUPER_ADMIN
+  INSTITUTION_ADMIN
+  TOURNAMENT_ORGANIZER
+  TEAM_CAPTAIN
+  MATCH_SCORER
+  COMMENTATOR
+  PLAYER
+  VIEWER
+}
+
+enum Locale {
+  en
+  bn
+}
+
+enum InstitutionType {
+  UNIVERSITY
+  COLLEGE
+  SCHOOL
+  CLUB
+  COMMUNITY_ORG
+}
+
+enum InstitutionOwnership {
+  PUBLIC
+  PRIVATE
+  GOVERNMENT
+  NON_GOVERNMENT
+}
+
+enum Division {
+  BARISHAL
+  CHATTOGRAM
+  DHAKA
+  KHULNA
+  MYMENSINGH
+  RAJSHAHI
+  RANGPUR
+  SYLHET
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum PlayingRole {
+  BATTER
+  BOWLER
+  ALL_ROUNDER
+  WICKETKEEPER
+}
+
+enum BattingStyle {
+  RIGHT_HANDED
+  LEFT_HANDED
+}
+
+enum BowlingStyle {
+  PACE
+  MEDIUM
+  SPIN
+  OTHER
+  NONE
+}
+
+enum TeamScope {
+  INSTITUTION
+  DEPARTMENT
+  HOSTEL
+  MIXED
+}
+
+enum TeamMemberRole {
+  CAPTAIN
+  VICE_CAPTAIN
+  PLAYER
+}
+
+enum MatchStatus {
+  UPCOMING
+  LIVE
+  INNINGS_BREAK
+  COMPLETED
+  ABANDONED
+  CANCELLED
+}
+
+enum MatchVisibility {
+  PUBLIC
+  INSTITUTION
+  PRIVATE
+}
+
+/// Trust pipeline for rankings: only FINALIZED matches count.
+enum MatchVerification {
+  UNVERIFIED
+  SUBMITTED
+  DISPUTED
+  FINALIZED
+}
+
+enum TossDecision {
+  BAT
+  BOWL
+}
+
+enum MatchOfficialRole {
+  SCORER
+  UMPIRE
+  REFEREE
+  COMMENTATOR
+}
+
+enum ScoringEventType {
+  START_INNINGS
+  DELIVERY
+  NEW_BATTER
+  NEW_OVER
+  CHANGE_BOWLER_MID_OVER
+  RETIRE
+  PENALTY
+  END_INNINGS
+  ABANDON_MATCH
+}
+
+enum BallType {
+  LEGAL
+  WIDE
+  NO_BALL
+}
+
+enum DismissalType {
+  BOWLED
+  CAUGHT
+  LBW
+  RUN_OUT
+  STUMPED
+  HIT_WICKET
+  OBSTRUCTING_THE_FIELD
+  HIT_BALL_TWICE
+  RETIRED_OUT
+}
+
+enum ResultType {
+  WIN
+  TIE
+  NO_RESULT
+}
+
+enum WinMarginType {
+  RUNS
+  WICKETS
+}
+
+enum CorrectionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  APPLIED
+}
+
+enum TournamentCategory {
+  HALL_FEST
+  INTER_HALL
+  INTER_DEPARTMENT
+  INTER_COLLEGE
+  INTER_UNIVERSITY
+  INTER_SCHOOL
+  DISTRICT
+  DIVISIONAL
+  NATIONAL_CHAMPIONSHIP
+  FRIENDLY_LEAGUE
+}
+
+enum TournamentFormat {
+  KNOCKOUT
+  ROUND_ROBIN
+  GROUP_STAGE
+  GROUP_STAGE_KNOCKOUT
+  LEAGUE
+  CUSTOM
+}
+
+enum TournamentLevel {
+  INSTITUTION
+  DISTRICT
+  DIVISION
+  NATIONAL
+}
+
+enum TournamentStatus {
+  DRAFT
+  PENDING_APPROVAL
+  REGISTRATION_OPEN
+  REGISTRATION_CLOSED
+  ONGOING
+  COMPLETED
+  CANCELLED
+}
+
+enum StageType {
+  GROUP
+  LEAGUE
+  ROUND_OF_16
+  QUARTER_FINAL
+  SEMI_FINAL
+  FINAL
+  THIRD_PLACE
+  CUSTOM
+}
+
+enum AwardType {
+  PLAYER_OF_THE_MATCH
+  PLAYER_OF_THE_TOURNAMENT
+  BEST_BATTER
+  BEST_BOWLER
+  BEST_ALL_ROUNDER
+  BEST_FIELDER
+  EMERGING_PLAYER
+  BEST_TEAM
+  FAIR_PLAY
+  CHAMPION
+  RUNNER_UP
+}
+
+enum StatScope {
+  CAREER
+  SEASON
+  TOURNAMENT
+  INSTITUTION
+}
+
+enum RatingCategoryKey {
+  BATTING
+  BOWLING
+  FIELDING
+  ALL_ROUNDER
+  OVERALL
+}
+
+enum RankingEntityType {
+  PLAYER
+  TEAM
+  INSTITUTION
+  DEPARTMENT
+  HOSTEL
+}
+
+enum InsightKind {
+  MEASURED
+  INFERRED
+}
+
+enum DisputeType {
+  WRONG_SCORE
+  FAKE_MATCH
+  DUPLICATE_PLAYER
+  IDENTITY_CLAIM
+  INELIGIBLE_PLAYER
+  OTHER
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum ShareChannel {
+  LINK
+  QR
+  IMAGE_CARD
+  WHATSAPP
+  FACEBOOK
+  MESSENGER
+  OTHER
+}
+
+// ----------------------------------------------------------------- users & auth
+
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  emailVerifiedAt   DateTime?
+  username          String    @unique
+  passwordHash      String
+  fullName          String
+  phone             String?
+  locale            Locale    @default(en)
+  isActive          Boolean   @default(true)
+  lastLoginAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  player            Player?
+  roles             UserRole[]
+  sessions          Session[]
+  passwordResets    PasswordResetToken[]
+  emailTokens       EmailVerificationToken[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  joinRequests      InstitutionJoinRequest[]
+  matchOfficials    MatchOfficial[]
+  organizedTourneys Tournament[]             @relation("TournamentOrganizer")
+  disputesFiled     DisputeReport[]          @relation("DisputeReporter")
+  disputesHandled   DisputeReport[]          @relation("DisputeAssignee")
+  correctionsAsked  ScoreCorrection[]        @relation("CorrectionRequester")
+  correctionsDone   ScoreCorrection[]        @relation("CorrectionReviewer")
+  commentary        MatchCommentary[]
+  comparisons       PlayerComparison[]
+}
+
+/// Scoped RBAC: a role may be global (no scope), per institution, or per tournament.
+model UserRole {
+  id            String       @id @default(cuid())
+  userId        String
+  role          RoleName
+  institutionId String?
+  tournamentId  String?
+  grantedById   String?
+  createdAt     DateTime     @default(now())
+
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  institution   Institution? @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  tournament    Tournament?  @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role, institutionId, tournamentId])
+  @@index([institutionId, role])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  refreshHash  String   @unique
+  userAgent    String?
+  ip           String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ----------------------------------------------------------------- geography & institutions
+
+model District {
+  id           String        @id @default(cuid())
+  name         String        @unique
+  nameBn       String?
+  division     Division
+  institutions Institution[]
+  tournaments  Tournament[]
+
+  @@index([division])
+}
+
+model Institution {
+  id                 String               @id @default(cuid())
+  slug               String               @unique
+  name               String
+  nameBn             String?
+  shortName          String?
+  type               InstitutionType
+  ownership          InstitutionOwnership?
+  districtId         String?
+  logoUrl            String?
+  website            String?
+  description        String?
+  inviteCode         String               @unique
+  verificationStatus VerificationStatus   @default(PENDING)
+  isDemo             Boolean              @default(false)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  district           District?            @relation(fields: [districtId], references: [id])
+  departments        Department[]
+  hostels            Hostel[]
+  affiliations       PlayerAffiliation[]
+  teams              Team[]
+  matches            Match[]
+  roles              UserRole[]
+  joinRequests       InstitutionJoinRequest[]
+  verifications      InstitutionVerification[]
+  hostedTournaments  Tournament[]
+
+  @@index([type, verificationStatus])
+  @@index([districtId])
+}
+
+model Department {
+  id            String              @id @default(cuid())
+  institutionId String
+  name          String
+  nameBn        String?
+  shortName     String?
+  institution   Institution         @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  affiliations  PlayerAffiliation[]
+  teams         Team[]
+
+  @@unique([institutionId, name])
+}
+
+/// Residential hall or hostel.
+model Hostel {
+  id            String              @id @default(cuid())
+  institutionId String
+  name          String
+  nameBn        String?
+  isHall        Boolean             @default(true)
+  institution   Institution         @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  affiliations  PlayerAffiliation[]
+  teams         Team[]
+
+  @@unique([institutionId, name])
+}
+
+model InstitutionJoinRequest {
+  id            String        @id @default(cuid())
+  userId        String
+  institutionId String
+  viaInviteCode Boolean       @default(false)
+  studentId     String?
+  message       String?
+  status        RequestStatus @default(PENDING)
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime      @default(now())
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  institution   Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+
+  @@index([institutionId, status])
+}
+
+model InstitutionVerification {
+  id            String             @id @default(cuid())
+  institutionId String
+  submittedById String
+  documentUrl   String?
+  notes         String?
+  status        VerificationStatus @default(PENDING)
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime           @default(now())
+  institution   Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+// ----------------------------------------------------------------- player identity
+
+/// Permanent cricket identity. cricketId (e.g. CC-BD-2026-000001) never changes.
+/// A Player may exist before a User claims it (guest added by a scorer) — claims
+/// go through PlayerVerification to stop identity theft.
+model Player {
+  id               String              @id @default(cuid())
+  cricketId        String              @unique
+  cricketIdNumber  Int                 @unique @default(autoincrement())
+  userId           String?             @unique
+  displayName      String
+  photoUrl         String?
+  playingRole      PlayingRole?
+  battingStyle     BattingStyle?
+  bowlingStyle     BowlingStyle?
+  // privacy (public card shows cricket stats; personal fields are opt-in)
+  showInstitution  Boolean             @default(true)
+  showDepartment   Boolean             @default(true)
+  showHostel       Boolean             @default(false)
+  showBatch        Boolean             @default(false)
+  isPublic         Boolean             @default(true)
+  isVerified       Boolean             @default(false)
+  /// Guest profile created by a captain/scorer; can later be claimed by a user.
+  isGuest          Boolean             @default(false)
+  createdById      String?
+  bio              String?
+  isDemo           Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  user             User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  affiliations     PlayerAffiliation[]
+  teamMemberships  TeamMember[]
+  squads           MatchSquad[]
+  qrCodes          PlayerQRCode[]
+  achievements     PlayerAchievement[]
+  verifications    PlayerVerification[]
+  statistics       PlayerStatistics[]
+  ratings          PlayerRating[]
+  ratingHistory    PlayerRatingHistory[]
+  insights         PerformanceInsight[]
+  awards           TournamentAward[]
+  tournamentSquads TournamentSquadPlayer[]
+  battingInnings   BattingInnings[]
+  bowlingInnings   BowlingInnings[]
+  fieldingInnings  FieldingInnings[]
+}
+
+/// Membership history: identity is stable; affiliations change over time.
+model PlayerAffiliation {
+  id            String       @id @default(cuid())
+  playerId      String
+  institutionId String
+  departmentId  String?
+  hostelId      String?
+  batch         String?
+  studentId     String?      /// private — never exposed publicly
+  isCurrent     Boolean      @default(true)
+  verified      Boolean      @default(false)
+  startedAt     DateTime     @default(now())
+  endedAt       DateTime?
+  player        Player       @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  institution   Institution  @relation(fields: [institutionId], references: [id])
+  department    Department?  @relation(fields: [departmentId], references: [id])
+  hostel        Hostel?      @relation(fields: [hostelId], references: [id])
+
+  @@unique([institutionId, studentId]) // a student ID can belong to one player per institution
+  @@index([playerId, isCurrent])
+  @@index([institutionId, isCurrent])
+}
+
+/// Signed, revocable QR token → resolves to the public profile & verification page.
+model PlayerQRCode {
+  id        String    @id @default(cuid())
+  playerId  String
+  token     String    @unique
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  player    Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+}
+
+/// Identity claims & verifications (claiming a guest profile, institution confirmation).
+model PlayerVerification {
+  id            String        @id @default(cuid())
+  playerId      String
+  claimantUserId String?
+  method        String        /// INSTITUTION_ADMIN | STUDENT_ID | CAPTAIN_ATTEST
+  evidence      String?
+  status        RequestStatus @default(PENDING)
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime      @default(now())
+  player        Player        @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model PlayerAchievement {
+  id          String   @id @default(cuid())
+  playerId    String
+  code        String   /// e.g. FIRST_FIFTY, HAT_TRICK, FIVE_WICKETS
+  title       String
+  matchId     String?
+  tournamentId String?
+  achievedAt  DateTime
+  player      Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, code, matchId])
+}
+
+// ----------------------------------------------------------------- teams
+
+model Team {
+  id            String          @id @default(cuid())
+  institutionId String
+  scope         TeamScope       @default(INSTITUTION)
+  departmentId  String?
+  hostelId      String?
+  name          String
+  shortName     String?
+  logoUrl       String?
+  createdById   String
+  isActive      Boolean         @default(true)
+  isDemo        Boolean         @default(false)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  institution   Institution     @relation(fields: [institutionId], references: [id])
+  department    Department?     @relation(fields: [departmentId], references: [id])
+  hostel        Hostel?         @relation(fields: [hostelId], references: [id])
+  members       TeamMember[]
+  invitations   TeamInvitation[]
+  matchesA      Match[]         @relation("MatchTeamA")
+  matchesB      Match[]         @relation("MatchTeamB")
+  squads        MatchSquad[]
+  tournamentTeams TournamentTeam[]
+  registrations TournamentRegistration[]
+
+  @@unique([institutionId, name])
+}
+
+model TeamMember {
+  id           String         @id @default(cuid())
+  teamId       String
+  playerId     String
+  role         TeamMemberRole @default(PLAYER)
+  isSubstitute Boolean        @default(false)
+  joinedAt     DateTime       @default(now())
+  leftAt       DateTime?
+  team         Team           @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  player       Player         @relation(fields: [playerId], references: [id])
+
+  @@unique([teamId, playerId])
+  @@index([playerId])
+}
+
+model TeamInvitation {
+  id          String        @id @default(cuid())
+  teamId      String
+  playerId    String?
+  email       String?
+  status      RequestStatus @default(PENDING)
+  invitedById String
+  expiresAt   DateTime
+  createdAt   DateTime      @default(now())
+  team        Team          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+}
+
+// ----------------------------------------------------------------- matches
+
+model Match {
+  id                 String            @id @default(cuid())
+  publicSlug         String            @unique
+  institutionId      String            /// owning tenant
+  tournamentId       String?
+  teamAId            String
+  teamBId            String
+  teamANameSnapshot  String
+  teamBNameSnapshot  String
+  venue              String?
+  scheduledAt        DateTime
+  oversPerInnings    Int
+  ballsPerOver       Int               @default(6)
+  playersPerSide     Int               @default(11)
+  /// Full engine MatchConfig overrides (wide runs, free hit, bowler quota…)
+  rules              Json
+  matchType          String?           /// FRIENDLY | LEAGUE | KNOCKOUT …
+  tossWinnerTeamId   String?
+  tossDecision       TossDecision?
+  status             MatchStatus       @default(UPCOMING)
+  visibility         MatchVisibility   @default(PUBLIC)
+  verificationStatus MatchVerification @default(UNVERIFIED)
+  finalizedAt        DateTime?
+  finalizedById      String?
+  /// Optimistic concurrency: incremented on every scoring write.
+  eventVersion       Int               @default(0)
+  resultType         ResultType?
+  winnerTeamId       String?
+  winMarginType      WinMarginType?
+  winMargin          Int?
+  resultText         String?
+  /// Calendar season key, e.g. "2026" (Asia/Dhaka)
+  season             String
+  statsProcessedAt   DateTime?
+  isDemo             Boolean           @default(false)
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  institution        Institution       @relation(fields: [institutionId], references: [id])
+  tournament         Tournament?       @relation(fields: [tournamentId], references: [id])
+  teamA              Team              @relation("MatchTeamA", fields: [teamAId], references: [id])
+  teamB              Team              @relation("MatchTeamB", fields: [teamBId], references: [id])
+  fixture            Fixture?
+  squads             MatchSquad[]
+  officials          MatchOfficial[]
+  events             BallEvent[]
+  innings            MatchInnings[]
+  commentary         MatchCommentary[]
+  shares             MatchShare[]
+  corrections        ScoreCorrection[]
+  disputes           DisputeReport[]
+
+  @@index([institutionId, status])
+  @@index([tournamentId])
+  @@index([status, scheduledAt])
+  @@index([verificationStatus])
+  @@index([teamAId])
+  @@index([teamBId])
+  @@index([season])
+}
+
+/// Playing XI + substitutes, with name snapshots for historical accuracy.
+model MatchSquad {
+  id              String   @id @default(cuid())
+  matchId         String
+  teamId          String
+  playerId        String
+  displayName     String   /// snapshot at match time
+  isPlayingXI     Boolean  @default(true)
+  battingPosition Int?
+  isCaptain       Boolean  @default(false)
+  isWicketkeeper  Boolean  @default(false)
+  match           Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team            Team     @relation(fields: [teamId], references: [id])
+  player          Player   @relation(fields: [playerId], references: [id])
+
+  @@unique([matchId, playerId]) // one player, one side, once per match
+  @@index([matchId, teamId])
+}
+
+model MatchOfficial {
+  id       String            @id @default(cuid())
+  matchId  String
+  userId   String
+  role     MatchOfficialRole
+  match    Match             @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user     User              @relation(fields: [userId], references: [id])
+
+  @@unique([matchId, userId, role])
+}
+
+/// SOURCE OF TRUTH. `payload` is the engine ScoringEvent JSON. Denormalised
+/// columns are filled from the engine replay for analytics queries.
+model BallEvent {
+  id            String           @id @default(cuid())
+  matchId       String
+  seq           Int              /// 0-based position in the event log
+  type          ScoringEventType
+  payload       Json
+  // denormalised (DELIVERY only)
+  inningsNumber Int?
+  overNumber    Int?
+  ballInOver    Int?
+  ballType      BallType?
+  strikerId     String?
+  nonStrikerId  String?
+  bowlerId      String?
+  batRuns       Int?
+  extraRuns     Int?
+  totalRuns     Int?
+  isBoundary    Boolean?
+  wicketType    DismissalType?
+  playerOutId   String?
+  createdById   String
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  match         Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  commentary    MatchCommentary[]
+
+  @@unique([matchId, seq])
+  @@index([strikerId])
+  @@index([bowlerId])
+}
+
+/// Reviewed edit of a past event (undo of the last ball is logged directly to AuditLog).
+model ScoreCorrection {
+  id            String           @id @default(cuid())
+  matchId       String
+  seq           Int
+  action        String           /// EDIT | INSERT | DELETE
+  oldPayload    Json?
+  newPayload    Json?
+  reason        String
+  status        CorrectionStatus @default(PENDING)
+  requestedById String
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime         @default(now())
+  match         Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  requestedBy   User             @relation("CorrectionRequester", fields: [requestedById], references: [id])
+  reviewedBy    User?            @relation("CorrectionReviewer", fields: [reviewedById], references: [id])
+
+  @@index([matchId, status])
+}
+
+// ---- projections (rebuilt from BallEvent) ----
+
+model MatchInnings {
+  id            String   @id @default(cuid())
+  matchId       String
+  number        Int
+  battingTeamId String
+  bowlingTeamId String
+  runs          Int
+  wickets       Int
+  legalBalls    Int
+  wides         Int
+  noBalls       Int
+  byes          Int
+  legByes       Int
+  penalties     Int
+  target        Int?
+  endReason     String?
+  isComplete    Boolean
+  match         Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  batting       BattingInnings[]
+  bowling       BowlingInnings[]
+  fielding      FieldingInnings[]
+  partnerships  Partnership[]
+  fallOfWickets FallOfWicket[]
+
+  @@unique([matchId, number])
+}
+
+model BattingInnings {
+  id              String         @id @default(cuid())
+  inningsId       String
+  playerId        String
+  position        Int
+  runs            Int
+  balls           Int
+  fours           Int
+  sixes           Int
+  dots            Int
+  isOut           Boolean
+  retiredHurt     Boolean        @default(false)
+  dismissalType   DismissalType?
+  dismissedById   String?        /// bowler credited
+  fielderId       String?
+  innings         MatchInnings   @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+  player          Player         @relation(fields: [playerId], references: [id])
+
+  @@unique([inningsId, playerId])
+  @@index([playerId])
+}
+
+model BowlingInnings {
+  id            String       @id @default(cuid())
+  inningsId     String
+  playerId      String
+  legalBalls    Int
+  runs          Int
+  wickets       Int
+  maidens       Int
+  wides         Int
+  noBalls       Int
+  dots          Int
+  foursConceded Int
+  sixesConceded Int
+  innings       MatchInnings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+  player        Player       @relation(fields: [playerId], references: [id])
+
+  @@unique([inningsId, playerId])
+  @@index([playerId])
+}
+
+model FieldingInnings {
+  id        String       @id @default(cuid())
+  inningsId String
+  playerId  String
+  catches   Int
+  runOuts   Int
+  stumpings Int
+  innings   MatchInnings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+  player    Player       @relation(fields: [playerId], references: [id])
+
+  @@unique([inningsId, playerId])
+}
+
+model Partnership {
+  id          String       @id @default(cuid())
+  inningsId   String
+  forWicket   Int
+  batter1Id   String
+  batter2Id   String
+  runs        Int
+  balls       Int
+  batter1Runs Int
+  batter2Runs Int
+  innings     MatchInnings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@index([inningsId])
+}
+
+model FallOfWicket {
+  id           String       @id @default(cuid())
+  inningsId    String
+  wicketNumber Int
+  runs         Int
+  legalBalls   Int
+  playerOutId  String
+  innings      MatchInnings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@unique([inningsId, wicketNumber])
+}
+
+// ----------------------------------------------------------------- spectator mode
+
+model MatchCommentary {
+  id          String     @id @default(cuid())
+  matchId     String
+  ballEventId String?    /// linked to the delivery it describes
+  text        String
+  textBn      String?
+  authorId    String
+  createdAt   DateTime   @default(now())
+  match       Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  ballEvent   BallEvent? @relation(fields: [ballEventId], references: [id], onDelete: SetNull)
+  author      User       @relation(fields: [authorId], references: [id])
+
+  @@index([matchId, createdAt])
+}
+
+model MatchShare {
+  id          String       @id @default(cuid())
+  matchId     String
+  channel     ShareChannel
+  createdById String?
+  createdAt   DateTime     @default(now())
+  match       Match        @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([matchId])
+}
+
+// ----------------------------------------------------------------- tournaments
+
+model TournamentSeason {
+  id          String       @id @default(cuid())
+  name        String       @unique /// e.g. "2026–27"
+  startsOn    DateTime
+  endsOn      DateTime
+  tournaments Tournament[]
+}
+
+model Tournament {
+  id                   String             @id @default(cuid())
+  slug                 String             @unique
+  name                 String
+  logoUrl              String?
+  category             TournamentCategory
+  format               TournamentFormat
+  level                TournamentLevel    @default(INSTITUTION)
+  status               TournamentStatus   @default(DRAFT)
+  organizerId          String
+  hostInstitutionId    String?
+  seasonId             String?
+  districtId           String?
+  division             Division?
+  venue                String?
+  startsOn             DateTime
+  endsOn               DateTime?
+  registrationDeadline DateTime?
+  maxTeams             Int?
+  squadMin             Int                @default(11)
+  squadMax             Int                @default(15)
+  /// Default engine MatchConfig for every fixture.
+  matchRules           Json
+  /// { win, tie, noResult, loss }
+  pointsRules          Json
+  rulesText            String?
+  approvedById         String?
+  approvedAt           DateTime?
+  rejectionReason      String?
+  championTeamId       String?
+  runnerUpTeamId       String?
+  isDemo               Boolean            @default(false)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  organizer            User               @relation("TournamentOrganizer", fields: [organizerId], references: [id])
+  hostInstitution      Institution?       @relation(fields: [hostInstitutionId], references: [id])
+  season               TournamentSeason?  @relation(fields: [seasonId], references: [id])
+  district             District?          @relation(fields: [districtId], references: [id])
+  roles                UserRole[]
+  stages               TournamentStage[]
+  teams                TournamentTeam[]
+  registrations        TournamentRegistration[]
+  squadPlayers         TournamentSquadPlayer[]
+  matches              Match[]
+  pointsEntries        PointsTableEntry[]
+  awards               TournamentAward[]
+  qualifications       TournamentQualification[]
+
+  @@index([status, level])
+  @@index([category])
+}
+
+model TournamentStage {
+  id           String            @id @default(cuid())
+  tournamentId String
+  type         StageType
+  name         String
+  order        Int
+  /// e.g. top N per group qualify
+  advanceCount Int?
+  tournament   Tournament        @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  groups       TournamentGroup[]
+  fixtures     Fixture[]
+
+  @@unique([tournamentId, order])
+}
+
+model TournamentGroup {
+  id       String            @id @default(cuid())
+  stageId  String
+  name     String
+  stage    TournamentStage   @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  teams    TournamentTeam[]
+  fixtures Fixture[]
+  points   PointsTableEntry[]
+
+  @@unique([stageId, name])
+}
+
+/// Application to enter a tournament (with proposed squad).
+model TournamentRegistration {
+  id           String        @id @default(cuid())
+  tournamentId String
+  teamId       String
+  status       RequestStatus @default(PENDING)
+  submittedById String
+  reviewedById String?
+  reviewedAt   DateTime?
+  notes        String?
+  createdAt    DateTime      @default(now())
+  tournament   Tournament    @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team         Team          @relation(fields: [teamId], references: [id])
+  squad        TournamentSquadPlayer[]
+
+  @@unique([tournamentId, teamId])
+}
+
+/// A player may only represent ONE team per tournament.
+model TournamentSquadPlayer {
+  id             String                 @id @default(cuid())
+  tournamentId   String
+  registrationId String
+  playerId       String
+  tournament     Tournament             @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  registration   TournamentRegistration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  player         Player                 @relation(fields: [playerId], references: [id])
+
+  @@unique([tournamentId, playerId])
+}
+
+model TournamentTeam {
+  id           String           @id @default(cuid())
+  tournamentId String
+  teamId       String
+  groupId      String?
+  seed         Int?
+  eliminated   Boolean          @default(false)
+  tournament   Tournament       @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  team         Team             @relation(fields: [teamId], references: [id])
+  group        TournamentGroup? @relation(fields: [groupId], references: [id])
+
+  @@unique([tournamentId, teamId])
+}
+
+/// Fixtures support TBD knockout slots fed by earlier fixtures / group positions.
+model Fixture {
+  id               String           @id @default(cuid())
+  stageId          String
+  groupId          String?
+  round            Int
+  slot             Int
+  teamAId          String?
+  teamBId          String?
+  sourceA          String?          /// e.g. "WINNER:<fixtureId>" or "GROUP:<groupId>:1"
+  sourceB          String?
+  scheduledAt      DateTime?
+  venue            String?
+  matchId          String?          @unique
+  winnerTeamId     String?
+  stage            TournamentStage  @relation(fields: [stageId], references: [id], onDelete: Cascade)
+  group            TournamentGroup? @relation(fields: [groupId], references: [id])
+  match            Match?           @relation(fields: [matchId], references: [id])
+
+  @@unique([stageId, round, slot])
+}
+
+/// Projection rebuilt from FINALIZED tournament matches.
+model PointsTableEntry {
+  id           String           @id @default(cuid())
+  tournamentId String
+  groupId      String?
+  teamId       String
+  played       Int              @default(0)
+  won          Int              @default(0)
+  lost         Int              @default(0)
+  tied         Int              @default(0)
+  noResult     Int              @default(0)
+  points       Int              @default(0)
+  runsFor      Int              @default(0)
+  ballsFaced   Int              @default(0)
+  runsAgainst  Int              @default(0)
+  ballsBowled  Int              @default(0)
+  nrr          Decimal          @default(0) @db.Decimal(8, 3)
+  position     Int?
+  updatedAt    DateTime         @updatedAt
+  tournament   Tournament       @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  group        TournamentGroup? @relation(fields: [groupId], references: [id])
+
+  @@unique([tournamentId, groupId, teamId])
+}
+
+model TournamentQualification {
+  id           String     @id @default(cuid())
+  tournamentId String
+  teamId       String
+  fromStageId  String
+  toStageId    String?
+  position     Int
+  /// e.g. district champion qualifying for divisional event
+  toTournamentId String?
+  createdAt    DateTime   @default(now())
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@unique([tournamentId, teamId, fromStageId])
+}
+
+model TournamentAward {
+  id           String     @id @default(cuid())
+  tournamentId String?
+  matchId      String?
+  type         AwardType
+  playerId     String?
+  teamId       String?
+  basis        Json?      /// stats used to decide — keeps awards explainable
+  isAutomatic  Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  tournament   Tournament? @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  player       Player?    @relation(fields: [playerId], references: [id])
+
+  @@index([tournamentId, type])
+  @@index([playerId])
+}
+
+// ----------------------------------------------------------------- statistics, ratings, rankings
+
+/// Aggregates from FINALIZED matches only. scopeKey: "" for CAREER, seasonId, tournamentId or institutionId.
+model PlayerStatistics {
+  id              String    @id @default(cuid())
+  playerId        String
+  scope           StatScope
+  scopeKey        String    @default("")
+  matches         Int       @default(0)
+  // batting
+  innings         Int       @default(0)
+  notOuts         Int       @default(0)
+  runs            Int       @default(0)
+  ballsFaced      Int       @default(0)
+  highestScore    Int       @default(0)
+  highestNotOut   Boolean   @default(false)
+  fours           Int       @default(0)
+  sixes           Int       @default(0)
+  fifties         Int       @default(0)
+  hundreds        Int       @default(0)
+  dotsFaced       Int       @default(0)
+  // bowling
+  bowlingInnings  Int       @default(0)
+  legalBallsBowled Int      @default(0)
+  runsConceded    Int       @default(0)
+  wickets         Int       @default(0)
+  maidens         Int       @default(0)
+  dotsBowled      Int       @default(0)
+  boundariesConceded Int    @default(0)
+  bestWickets     Int       @default(0)
+  bestRuns        Int       @default(0)
+  // fielding
+  catches         Int       @default(0)
+  runOuts         Int       @default(0)
+  stumpings       Int       @default(0)
+  updatedAt       DateTime  @updatedAt
+  player          Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, scope, scopeKey])
+  @@index([scope, scopeKey, runs])
+  @@index([scope, scopeKey, wickets])
+}
+
+/// Versioned, admin-configurable formula (weights, priors, qualification thresholds).
+model RatingFormula {
+  id          String   @id @default(cuid())
+  version     Int      @unique
+  description String
+  config      Json
+  isActive    Boolean  @default(false)
+  createdById String
+  createdAt   DateTime @default(now())
+  ratings     PlayerRating[]
+  snapshots   RankingSnapshot[]
+}
+
+model PlayerRating {
+  id              String            @id @default(cuid())
+  playerId        String
+  category        RatingCategoryKey
+  rating          Decimal           @db.Decimal(5, 2) /// 0–100
+  confidence      Decimal           @db.Decimal(4, 3) /// 0–1, grows with sample size
+  qualified       Boolean
+  /// Component-by-component explanation shown on the profile.
+  breakdown       Json
+  formulaId       String
+  computedAt      DateTime          @default(now())
+  player          Player            @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  formula         RatingFormula     @relation(fields: [formulaId], references: [id])
+
+  @@unique([playerId, category])
+  @@index([category, qualified, rating])
+}
+
+model PlayerRatingHistory {
+  id         String            @id @default(cuid())
+  playerId   String
+  category   RatingCategoryKey
+  rating     Decimal           @db.Decimal(5, 2)
+  matchId    String?           /// match that triggered the change
+  formulaVersion Int
+  recordedAt DateTime          @default(now())
+  player     Player            @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, category, recordedAt])
+}
+
+model RankingCategory {
+  id          String            @id @default(cuid())
+  key         String            @unique /// e.g. NATIONAL_TOP_BATTERS
+  name        String
+  nameBn      String?
+  entityType  RankingEntityType
+  metric      String            /// e.g. rating:BATTING, stat:runs
+  minMatches  Int               @default(5)
+  minInnings  Int               @default(3)
+  maxEntries  Int               @default(100)
+  isActive    Boolean           @default(true)
+  snapshots   RankingSnapshot[]
+}
+
+/// Immutable published ranking list (historical snapshots).
+model RankingSnapshot {
+  id          String            @id @default(cuid())
+  categoryId  String
+  /// filters: { level: NATIONAL|DIVISION|DISTRICT|INSTITUTION…, key, seasonId, from, to }
+  scope       Json
+  scopeHash   String
+  formulaId   String
+  generatedAt DateTime          @default(now())
+  category    RankingCategory   @relation(fields: [categoryId], references: [id])
+  formula     RatingFormula     @relation(fields: [formulaId], references: [id])
+  entries     RankingEntry[]
+
+  @@index([categoryId, scopeHash, generatedAt])
+}
+
+model RankingEntry {
+  id          String          @id @default(cuid())
+  snapshotId  String
+  rank        Int
+  entityId    String
+  value       Decimal         @db.Decimal(10, 3)
+  previousRank Int?
+  explanation Json
+  snapshot    RankingSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@unique([snapshotId, rank])
+  @@unique([snapshotId, entityId])
+}
+
+model PerformanceInsight {
+  id         String      @id @default(cuid())
+  playerId   String
+  kind       InsightKind /// MEASURED = straight from stats; INFERRED = derived, labelled as such
+  metric     String
+  message    String
+  messageBn  String?
+  basis      Json
+  computedAt DateTime    @default(now())
+  player     Player      @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, computedAt])
+}
+
+model PlayerComparison {
+  id        String   @id @default(cuid())
+  userId    String
+  playerIds String[]
+  filters   Json?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ----------------------------------------------------------------- trust, ops
+
+model DisputeReport {
+  id           String        @id @default(cuid())
+  type         DisputeType
+  matchId      String?
+  playerId     String?
+  description  String
+  status       DisputeStatus @default(OPEN)
+  reporterId   String
+  assigneeId   String?
+  resolution   String?
+  resolvedAt   DateTime?
+  createdAt    DateTime      @default(now())
+  match        Match?        @relation(fields: [matchId], references: [id])
+  reporter     User          @relation("DisputeReporter", fields: [reporterId], references: [id])
+  assignee     User?         @relation("DisputeAssignee", fields: [assigneeId], references: [id])
+
+  @@index([status, type])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+/// Append-only. Every scoring write, correction, approval and ranking change.
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String   /// e.g. SCORE.EVENT_APPENDED, SCORE.UNDO, MATCH.FINALIZED, RANKING.RECALCULATED
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+  actor      User?    @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}

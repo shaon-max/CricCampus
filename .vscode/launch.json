@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "Debug API", "type": "node", "request": "launch", "cwd": "${workspaceFolder}/apps/api", "runtimeExecutable": "npx", "runtimeArgs": ["nest", "start", "--debug", "--watch"], "console": "integratedTerminal" },
+    { "name": "Debug web (Next.js)", "type": "node-terminal", "request": "launch", "cwd": "${workspaceFolder}/apps/web", "command": "npm run dev" }
+  ]
+}

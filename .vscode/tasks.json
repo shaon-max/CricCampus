@@ -1,0 +1,9 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "CricCampus: setup", "type": "shell", "command": "npm run setup", "problemMatcher": [] },
+    { "label": "CricCampus: dev (API + web)", "type": "shell", "command": "npm run dev", "isBackground": true, "problemMatcher": [] },
+    { "label": "CricCampus: tests", "type": "shell", "command": "npm test", "group": "test", "problemMatcher": [] },
+    { "label": "CricCampus: reset demo data", "type": "shell", "command": "npm run db:seed:reset", "problemMatcher": [] }
+  ]
+}

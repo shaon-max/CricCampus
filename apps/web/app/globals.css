@@ -1,0 +1,62 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-2: #eef2f8;
+  --text: #0b1530;
+  --muted: #5b6782;
+  --line: #dde3ee;
+  --brand: #15803d;
+  --brand-strong: #166534;
+  --brand-soft: #dcfce7;
+  --accent: #d97706;
+  --danger: #dc2626;
+  --navy: #0b1530;
+}
+.dark {
+  --bg: #060d1d;
+  --surface: #0e1830;
+  --surface-2: #15223f;
+  --text: #e7ecf6;
+  --muted: #8d9ab6;
+  --line: #213052;
+  --brand: #22c55e;
+  --brand-strong: #16a34a;
+  --brand-soft: #0f2e22;
+  --accent: #f59e0b;
+  --danger: #f87171;
+  --navy: #0b1530;
+}
+
+@theme {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--text);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --color-navy: var(--navy);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans Bengali', 'Hind Siliguri', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+html, body { background: var(--bg); color: var(--text); }
+body { font-feature-settings: 'tnum' 1; -webkit-font-smoothing: antialiased; }
+.tabular { font-variant-numeric: tabular-nums; }
+::selection { background: var(--brand); color: white; }
+
+@keyframes ball-pop { 0% { transform: scale(0.4); opacity: 0 } 60% { transform: scale(1.15); opacity: 1 } 100% { transform: scale(1) } }
+.ball-new { animation: ball-pop 450ms ease-out; }
+@keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+.live-dot { animation: pulse-dot 1.4s ease-in-out infinite; }
+.pitch-stripes { background-image: repeating-linear-gradient(90deg, rgba(34,197,94,.08) 0 40px, transparent 40px 80px); }
+.scroll-thin::-webkit-scrollbar { height: 6px; width: 6px } .scroll-thin::-webkit-scrollbar-thumb { background: var(--line); border-radius: 9px }
+@media print { header, footer, .no-print { display: none !important } }

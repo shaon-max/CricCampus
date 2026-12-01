@@ -1,0 +1,6 @@
+{
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "files.exclude": { "**/.next": true, "**/dist": true },
+  "search.exclude": { "**/node_modules": true, "**/.next": true, "**/dist": true, "apps/api/src/generated": true },
+  "editor.formatOnSave": true
+}

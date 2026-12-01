@@ -1,0 +1,39 @@
+# Default: only PostgreSQL in Docker (light enough for 8 GB laptops) → `npm run db:up`
+# Full stack in containers (optional):            → `docker compose --profile full up --build`
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-criccampus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_locally}
+      POSTGRES_DB: ${POSTGRES_DB:-criccampus}
+      TZ: Asia/Dhaka
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-criccampus}"]
+      interval: 5s
+      retries: 10
+
+  api:
+    profiles: [full]
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-criccampus}:${POSTGRES_PASSWORD:-change_me_locally}@postgres:5432/${POSTGRES_DB:-criccampus}?schema=public
+      UPLOAD_DIR: /app/uploads
+    depends_on: { postgres: { condition: service_healthy } }
+    ports: ["4000:4000"]
+    volumes: [uploads:/app/uploads]
+
+  web:
+    profiles: [full]
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    environment:
+      API_INTERNAL_URL: http://api:4000
+    depends_on: [api]
+    ports: ["3000:3000"]
+
+volumes:
+  pgdata:
+  uploads:

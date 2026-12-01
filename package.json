@@ -1,0 +1,33 @@
+{
+  "name": "criccampus",
+  "private": true,
+  "version": "1.0.0",
+  "description": "CricCampus \u2014 Bangladesh's National Campus Cricket Ecosystem",
+  "workspaces": [
+    "packages/scoring-engine",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "build:engine": "npm run build --workspace=@criccampus/scoring-engine",
+    "dev": "npm run build:engine && concurrently -n api,web -c cyan,green \"npm run dev --workspace=@criccampus/api\" \"npm run dev --workspace=@criccampus/web\"",
+    "build": "npm run build:engine && npm run build --workspace=@criccampus/api && npm run build --workspace=@criccampus/web",
+    "start": "concurrently -n api,web -c cyan,green \"npm run start --workspace=@criccampus/api\" \"npm run start --workspace=@criccampus/web\"",
+    "test": "npm run test --workspace=@criccampus/scoring-engine && npm run test --workspace=@criccampus/api",
+    "test:engine": "npm run test --workspace=@criccampus/scoring-engine",
+    "test:api": "npm run test --workspace=@criccampus/api",
+    "db:migrate": "npm run db:migrate --workspace=@criccampus/api",
+    "db:seed": "npm run db:seed --workspace=@criccampus/api",
+    "db:reset": "npm run db:reset --workspace=@criccampus/api",
+    "db:up": "docker compose up -d postgres",
+    "db:seed:reset": "npm run db:seed:reset --workspace=@criccampus/api",
+    "typecheck": "npm run typecheck --workspace=@criccampus/scoring-engine && npm run typecheck --workspace=@criccampus/api && npm run typecheck --workspace=@criccampus/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
